@@ -48,6 +48,26 @@ curl --fail http://127.0.0.1:18282/api/auth/login \
 按 `classroom` 返回分组数量和复核数，可把 `group_totals` 中的键传给 `group` 取得组内分页。各组同时汇总 `reserved_boards`。
 响应包含原始观测批次 SHA-256，便于下游追踪。
 
+## 下期模型选型
+
+开课前把两套（或多套）预测封存为同一组周次、同一提前量的候选，再用真实的到课量比较，只有同时满足“任何可能人数下都过原门槛（`holdout_attendance_mae` ≤ 8）”且“任何可能人数下都优于对手”的模型才获得资格。漏签周按登记的实到上下限（`low`–`high`）计入，所有候选在每一组可能人数上按同一口径计算平均绝对误差。
+
+流程（`/api/selection/cycles`，analyst 与 reviewer 可操作，reader 只读）：
+
+1. `POST /api/selection/cycles` 新建周期，`POST /{id}/forecasts` 逐套封存预测（`predictions` 为周次到预测值的对象），`POST /{id}/seal` 封存整轮。
+2. 记录实际：有签到（含迟到）用 `PUT /{id}/actuals/{week}`，漏签用 `PUT /{id}/bounds/{week}` 登记 `low`/`high`。
+3. `POST /{id}/recompute` 评分并授予资格；评分依据写入不可变的快照，响应与 `GET /{id}/basis/{snapshot_id}` 均可回读。
+4. `POST /{id}/predictions`（带 `Idempotency-Key`）领取资格下的一条预测，`POST /{id}/predictions/{pid}/publish` 确认发出。
+
+规则要点：
+
+- **迟到/补录即暂停**：封存后任一已计入周次的实到发生变化，立即暂停受影响资格，并作废尚未发出的领取。
+- **复评后重新领取**：`recompute` 重新达标后资格以新的 `generation` 重新授予，旧领取须按同一幂等键重新领取再发布。
+- **已发预测仍有效**：已 `issued` 的预测不再改变，`GET /{id}/predictions/{pid}` 的 `scoring_basis` 回读当时的评分依据。
+- **并发以发布确认为准**：补录与发布在同一周期行锁上串行；发布时重新核验资格，重试发布不会重复发出。
+
+`threshold` 固定取 `decision.RULE` 中原门槛，不随请求改变。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
